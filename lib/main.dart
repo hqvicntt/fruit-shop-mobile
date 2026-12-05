@@ -13,6 +13,9 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'dart:async';
 import 'dart:math';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
 Future<void> main() async {
   // Load the .env file before starting the app
   await dotenv.load(fileName: ".env");
@@ -64,6 +67,168 @@ class _FruitListScreenState extends State<FruitListScreen> {
     await _flutterTts.setVolume(1.0); // Maximum volume
     await _flutterTts.setPitch(1.0); // Natural voice pitch
     await _flutterTts.speak(message);
+  }
+
+  // Default low-stock threshold is 3.0 kg if not customized
+  double _lowStockThreshold = 3.0;
+
+  final FlutterLocalNotificationsPlugin _notificationsPlugin =
+      FlutterLocalNotificationsPlugin();
+
+  // Initialize local notifications and load saved threshold
+  Future<void> _initSettingsAndNotifications() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _lowStockThreshold = prefs.getDouble('low_stock_threshold') ?? 3.0;
+    });
+
+    const AndroidInitializationSettings androidSettings =
+        AndroidInitializationSettings('@mipmap/ic_launcher');
+    const InitializationSettings initSettings = InitializationSettings(
+      android: androidSettings,
+    );
+
+    await _notificationsPlugin.initialize(settings: initSettings);
+
+    await _notificationsPlugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.requestNotificationsPermission();
+  }
+
+  // Trigger a local notification banner when stock drops below threshold
+  Future<void> _sendLowStockNotification(
+    String fruitName,
+    double currentStock,
+  ) async {
+    const AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
+          'low_stock_channel',
+          'Cảnh báo tồn kho',
+          channelDescription: 'Thông báo khi trái cây sắp hết hàng',
+          importance: Importance.high,
+          priority: Priority.high,
+        );
+    const NotificationDetails platformDetails = NotificationDetails(
+      android: androidDetails,
+    );
+
+    await _notificationsPlugin.show(
+      id: fruitName.hashCode,
+      title: '⚠️ Sắp hết hàng: $fruitName',
+      body:
+          'Trong kho chỉ còn ${currentStock.toStringAsFixed(1)} kg (Dưới mức ${_lowStockThreshold.toStringAsFixed(1)} kg). Cần nhập thêm!',
+      notificationDetails: platformDetails,
+    );
+  }
+
+  // One-tap restock function (+5kg or +10kg)
+  Future<void> _quickRestock(Map<String, dynamic> fruit, double addedKg) async {
+    final double currentStock = (fruit['stock'] as num).toDouble();
+    final double newStock = double.parse(
+      (currentStock + addedKg).toStringAsFixed(1),
+    );
+
+    final String apiUrl = 'https://$computerIp/api/products/${fruit['id']}';
+
+    try {
+      final response = await http.put(
+        Uri.parse(apiUrl),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: json.encode({
+          'name': fruit['name'],
+          'price': fruit['price'],
+          'stock': newStock,
+        }),
+      );
+
+      if (response.statusCode == 200) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Đã nhập thêm ${addedKg.toInt()} kg ${fruit['name']} (Tổng kho: $newStock kg)',
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+        await _fetchFruitsFromBackend();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Lỗi nhập hàng nhanh: $error')));
+      }
+    }
+  }
+
+  // Dialog for setting custom low-stock warning threshold
+  void _openThresholdDialog() {
+    final TextEditingController thresholdController = TextEditingController(
+      text: _lowStockThreshold == 3.0 ? '' : _lowStockThreshold.toString(),
+    );
+
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text(
+            'Cài Đặt Cảnh Báo Hết Hàng',
+            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Nhập số kg tối thiểu. Nếu tồn kho thấp hơn mức này, máy sẽ báo đỏ và gửi thông báo:',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: thresholdController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Mức cảnh báo (kg)',
+                  hintText: 'Để trống mặc định là 3 kg',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Hủy', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+              onPressed: () async {
+                final double newThreshold =
+                    double.tryParse(thresholdController.text.trim()) ?? 3.0;
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setDouble('low_stock_threshold', newThreshold);
+
+                setState(() {
+                  _lowStockThreshold = newThreshold;
+                });
+                if (context.mounted) Navigator.of(context).pop();
+              },
+              child: const Text(
+                'Lưu Cài Đặt',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   // Read the computer IP from the .env file, fallback to empty string if not found
@@ -478,6 +643,11 @@ class _FruitListScreenState extends State<FruitListScreen> {
             headers: {'Content-Type': 'application/json'},
             body: json.encode({'stock': newStock}),
           );
+
+          // Send local push notification if stock drops below threshold
+          if (newStock < _lowStockThreshold) {
+            await _sendLowStockNotification(fruit['name'], newStock);
+          }
         }
       }
 
@@ -518,6 +688,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
   @override
   void initState() {
     super.initState();
+    _initSettingsAndNotifications();
     _fetchFruitsFromBackend();
   }
 
@@ -858,6 +1029,11 @@ class _FruitListScreenState extends State<FruitListScreen> {
         // Add an icon button on the right side of the AppBar to open Revenue Report
         actions: [
           IconButton(
+            icon: const Icon(Icons.settings, color: Colors.white, size: 26),
+            tooltip: 'Cài đặt mức cảnh báo hết hàng',
+            onPressed: _openThresholdDialog,
+          ),
+          IconButton(
             icon: const Icon(Icons.add_circle, color: Colors.white, size: 28),
             tooltip: 'Thêm trái cây mới',
             onPressed: _openAddFruitDialog,
@@ -893,15 +1069,111 @@ class _FruitListScreenState extends State<FruitListScreen> {
                       itemBuilder: (context, index) {
                         final fruit = _fruits[index];
                         final int id = fruit['id'];
+
                         final double currentQty = _cart[id] ?? 0.0;
+                        final double stock = (fruit['stock'] as num).toDouble();
+                        final bool isLowStock = stock < _lowStockThreshold;
 
                         return Card(
                           elevation: 3,
                           margin: const EdgeInsets.symmetric(vertical: 8),
+                          color: isLowStock ? Colors.red.shade50 : Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color: isLowStock
+                                  ? Colors.red
+                                  : Colors.grey.shade300,
+                              width: isLowStock ? 2.0 : 1.0,
+                            ),
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.all(12.0),
                             child: Column(
                               children: [
+                                if (isLowStock) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.red.shade100,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        const Row(
+                                          children: [
+                                            Icon(
+                                              Icons.warning_amber_rounded,
+                                              color: Colors.red,
+                                              size: 20,
+                                            ),
+                                            SizedBox(width: 4),
+                                            Text(
+                                              'Sắp hết hàng!',
+                                              style: TextStyle(
+                                                color: Colors.red,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        Row(
+                                          children: [
+                                            ElevatedButton(
+                                              onPressed: () =>
+                                                  _quickRestock(fruit, 5.0),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: Colors.green,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 4,
+                                                    ),
+                                                minimumSize: Size.zero,
+                                              ),
+                                              child: const Text(
+                                                '+5kg',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            ElevatedButton(
+                                              onPressed: () =>
+                                                  _quickRestock(fruit, 10.0),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: Colors.teal,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 4,
+                                                    ),
+                                                minimumSize: Size.zero,
+                                              ),
+                                              child: const Text(
+                                                '+10kg',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   title: Text(
