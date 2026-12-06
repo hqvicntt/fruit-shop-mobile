@@ -57,6 +57,9 @@ class _FruitListScreenState extends State<FruitListScreen> {
   // Shopping cart dictionary to store fruit id and its selected quantity
   final Map<int, double> _cart = {};
 
+  // List to hold pending orders when customers delay QR payment
+  final List<Map<String, dynamic>> _pendingOrders = [];
+
   // Search query state and controller for instant filtering
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -760,45 +763,43 @@ class _FruitListScreenState extends State<FruitListScreen> {
   Future<void> _processOrderAndDeductStock(
     int totalAmount,
     int cashAmount,
-    int transferAmount,
-  ) async {
-    // Show a brief processing indicator or message
+    int transferAmount, {
+    Map<int, double>? customCart,
+  }) async {
+    final Map<int, double> targetCart = customCart ?? _cart;
+
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Đang lưu đơn hàng và cập nhật kho...')),
     );
 
-    // List to store summary text of each bought item (e.g., "Xoài Cát (2.0 kg)")
     List<String> summaryItems = [];
 
     try {
-      // Loop through cart to deduct stock in 'products' table
-      for (var entry in _cart.entries) {
+      for (var entry in targetCart.entries) {
         final int fruitId = entry.key;
         final double boughtQuantity = entry.value;
 
-        // Find the current fruit object in the local list to get its current stock
         final fruit = _fruits.firstWhere(
           (item) => item['id'] == fruitId,
           orElse: () => null,
         );
 
         if (fruit != null) {
-          // Add item name and quantity to summary list
           summaryItems.add('${fruit['name']} ($boughtQuantity kg)');
           final double currentStock = (fruit['stock'] as num).toDouble();
-          // Calculate the remaining stock, ensuring it never goes below 0
           final double newStock = (currentStock - boughtQuantity) < 0
               ? 0.0
               : (currentStock - boughtQuantity);
 
-          // Prepare the PUT API endpoint for updating this specific fruit
           final String updateProductUrl =
               'https://$computerIp/api/products/$fruitId';
 
-          // Send PUT request with the new stock value to Laravel backend
           await http.put(
             Uri.parse(updateProductUrl),
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
             body: json.encode({
               'name': fruit['name'],
               'price': fruit['price'],
@@ -807,11 +808,10 @@ class _FruitListScreenState extends State<FruitListScreen> {
             }),
           );
 
-          // Determine effective threshold (custom fruit threshold or global setting)
           final double effectiveThreshold = fruit['low_stock_threshold'] != null
               ? (fruit['low_stock_threshold'] as num).toDouble()
               : _lowStockThreshold;
-          // Send local push notification if stock drops below threshold
+
           if (newStock < effectiveThreshold) {
             await _sendLowStockNotification(
               fruit['name'],
@@ -822,7 +822,6 @@ class _FruitListScreenState extends State<FruitListScreen> {
         }
       }
 
-      // 2. Send POST request to save order history in 'orders' table
       final String createOrderUrl = 'https://$computerIp/api/orders';
       final String itemsSummaryText = summaryItems.join(', ');
 
@@ -837,21 +836,26 @@ class _FruitListScreenState extends State<FruitListScreen> {
         }),
       );
 
-      // Clear the cart and refresh the fruit list from the database
-      setState(() {
-        _cart.clear();
-      });
+      if (customCart == null) {
+        setState(() {
+          _cart.clear();
+        });
+      }
       await _fetchFruitsFromBackend();
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Đã lưu hóa đơn và cập nhật kho thành công!'),
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã lưu hóa đơn và cập nhật kho thành công!'),
+          ),
+        );
+      }
     } catch (error) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Lỗi khi cập nhật kho hàng: $error')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi khi cập nhật kho hàng: $error')),
+        );
+      }
     }
   }
 
@@ -898,8 +902,16 @@ class _FruitListScreenState extends State<FruitListScreen> {
   }
 
   // Function to open the Checkout Bottom Sheet with cash input & dynamic QR code
-  void _openCheckoutSheet() {
-    final int totalAmount = _calculateTotalAmount().toInt();
+  void _openCheckoutSheet({Map<String, dynamic>? pendingOrder}) {
+    final bool isResuming = pendingOrder != null;
+    final Map<int, double> activeCart = isResuming
+        ? Map<int, double>.from(pendingOrder['cart'])
+        : Map<int, double>.from(_cart);
+
+    final int totalAmount = isResuming
+        ? pendingOrder['totalAmount']
+        : _calculateTotalAmount().toInt();
+
     if (totalAmount == 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -909,12 +921,17 @@ class _FruitListScreenState extends State<FruitListScreen> {
       return;
     }
 
-    // Generate a unique 4-digit order code (e.g., DH4829)
-    final String orderCode = 'SEVQR DH${1000 + Random().nextInt(9000)}';
+    // Reuse existing order code if resuming, otherwise generate a new one
+    final String orderCode = isResuming
+        ? pendingOrder['orderCode']
+        : 'SEVQR DH${1000 + Random().nextInt(9000)}';
 
-    final TextEditingController cashController = TextEditingController();
-    int cashAmount = 0;
-    Timer? pollingTimer; // Timer to check payment every 3 seconds
+    final int initialCash = isResuming ? pendingOrder['cashAmount'] : 0;
+    final TextEditingController cashController = TextEditingController(
+      text: initialCash > 0 ? initialCash.toString() : '',
+    );
+    int cashAmount = initialCash;
+    Timer? pollingTimer;
     bool isProcessingSuccess = false;
 
     showModalBottomSheet(
@@ -957,6 +974,14 @@ class _FruitListScreenState extends State<FruitListScreen> {
                         "Đã nhận chuyển khoản thành công $transferAmount đồng",
                       );
 
+                      if (isResuming) {
+                        setState(() {
+                          _pendingOrders.removeWhere(
+                            (o) => o['orderCode'] == orderCode,
+                          );
+                        });
+                      }
+
                       // Close the bottom sheet automatically
                       if (context.mounted) {
                         Navigator.pop(context);
@@ -970,6 +995,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
                         totalAmount,
                         actualCashRevenue,
                         transferAmount,
+                        customCart: activeCart,
                       );
                     }
                   }
@@ -1147,10 +1173,78 @@ class _FruitListScreenState extends State<FruitListScreen> {
                       ),
                     ],
 
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 16),
+
+                    // Button to save order to Pending List if customer hasn't transferred yet
+                    if (!isResuming && transferAmount > 0) ...[
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          pollingTimer?.cancel();
+                          // Build readable summary of items
+                          List<String> names = [];
+                          activeCart.forEach((id, qty) {
+                            final f = _fruits.firstWhere(
+                              (item) => item['id'] == id,
+                              orElse: () => null,
+                            );
+                            if (f != null) names.add('${f['name']} ($qty kg)');
+                          });
+
+                          setState(() {
+                            _pendingOrders.add({
+                              'orderCode': orderCode,
+                              'cart': activeCart,
+                              'totalAmount': totalAmount,
+                              'cashAmount': cashAmount,
+                              'transferAmount': transferAmount,
+                              'summary': names.join(', '),
+                              'time': TimeOfDay.now().format(context),
+                            });
+                            _cart.clear(); // Clear cart so vendor can serve next customer immediately
+                          });
+
+                          Navigator.pop(context);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Đã cất đơn $orderCode vào danh sách chờ!',
+                              ),
+                              backgroundColor: Colors.orange,
+                            ),
+                          );
+                        },
+                        icon: const Icon(
+                          Icons.pause_circle_outline,
+                          color: Colors.orange,
+                        ),
+                        label: const Text(
+                          'Khách Chưa Chuyển (Lưu Đơn Chờ)',
+                          style: TextStyle(
+                            color: Colors.orange,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(
+                            color: Colors.orange,
+                            width: 1.5,
+                          ),
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
                     ElevatedButton(
                       onPressed: () async {
                         pollingTimer?.cancel(); // Stop timer if closed manually
+                        if (isResuming) {
+                          setState(() {
+                            _pendingOrders.removeWhere(
+                              (o) => o['orderCode'] == orderCode,
+                            );
+                          });
+                        }
                         Navigator.pop(context);
                         int actualCashRevenue = cashAmount > totalAmount
                             ? totalAmount
@@ -1159,6 +1253,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
                           totalAmount,
                           actualCashRevenue,
                           transferAmount,
+                          customCart: activeCart,
                         );
                       },
                       style: ElevatedButton.styleFrom(
@@ -1187,6 +1282,103 @@ class _FruitListScreenState extends State<FruitListScreen> {
     });
   }
 
+  // Dialog to view and resume pending orders waiting for QR payment
+  void _openPendingOrdersDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: Text(
+              'Đơn Chờ Thanh Toán (${_pendingOrders.length})',
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Colors.orange,
+              ),
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: _pendingOrders.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        'Hiện không có đơn hàng nào đang chờ quét mã.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _pendingOrders.length,
+                      itemBuilder: (context, index) {
+                        final order = _pendingOrders[index];
+                        return Card(
+                          color: Colors.orange.shade50,
+                          margin: const EdgeInsets.only(bottom: 10),
+                          child: ListTile(
+                            title: Text(
+                              '${order['orderCode']} - ${order['transferAmount']} đ',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${order['summary']}\nLúc: ${order['time']}',
+                            ),
+                            isThreeLine: true,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.green,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    Navigator.pop(context);
+                                    _openCheckoutSheet(pendingOrder: order);
+                                  },
+                                  child: const Text(
+                                    'Mở QR',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.delete,
+                                    color: Colors.grey,
+                                  ),
+                                  onPressed: () {
+                                    setState(() {
+                                      _pendingOrders.removeAt(index);
+                                    });
+                                    setDialogState(() {});
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Đóng'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Filter fruits by Vietnamese name (accent-insensitive)
@@ -1210,6 +1402,40 @@ class _FruitListScreenState extends State<FruitListScreen> {
         centerTitle: true,
         // Add an icon button on the right side of the AppBar to open Revenue Report
         actions: [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                icon: const Icon(
+                  Icons.pending_actions,
+                  color: Colors.white,
+                  size: 26,
+                ),
+                tooltip: 'Danh sách đơn chờ quét mã QR',
+                onPressed: _openPendingOrdersDialog,
+              ),
+              if (_pendingOrders.isNotEmpty)
+                Positioned(
+                  right: 6,
+                  top: 6,
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '${_pendingOrders.length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           IconButton(
             icon: const Icon(Icons.settings, color: Colors.white, size: 26),
             tooltip: 'Cài đặt mức cảnh báo hết hàng',
