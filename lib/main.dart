@@ -1379,6 +1379,146 @@ class _FruitListScreenState extends State<FruitListScreen> {
     );
   }
 
+  // Dialog to view real-time incoming bank transfers from SePay to prevent fake screenshots
+  void _openBankTransactionsDialog() {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.account_balance, color: Colors.blue),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Tiền Vào Ngân Hàng Thật',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.blue,
+                    fontSize: 18,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 350,
+            child: FutureBuilder<http.Response>(
+              future: http.get(
+                Uri.parse('https://$computerIp/api/bank-transactions'),
+              ),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError ||
+                    !snapshot.hasData ||
+                    snapshot.data!.statusCode != 200) {
+                  return const Center(
+                    child: Text(
+                      'Không thể tải lịch sử giao dịch ngân hàng!',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  );
+                }
+
+                final Map<String, dynamic> body = json.decode(
+                  snapshot.data!.body,
+                );
+                final List<dynamic> transactions = body['data'] ?? [];
+
+                if (transactions.isEmpty) {
+                  return const Center(
+                    child: Text(
+                      'Chưa có giao dịch chuyển khoản nào được ghi nhận.',
+                    ),
+                  );
+                }
+
+                return ListView.builder(
+                  itemCount: transactions.length,
+                  itemBuilder: (context, index) {
+                    final tx = transactions[index];
+                    final bool isUsed =
+                        tx['is_used'] == 1 || tx['is_used'] == true;
+
+                    // Format UTC timestamp from Laravel to Vietnam local time
+                    String timeFormatted = '';
+                    if (tx['created_at'] != null) {
+                      final DateTime dt = DateTime.parse(tx['created_at'])
+                          .toLocal();
+                      timeFormatted =
+                          '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')} - ${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}';
+                    }
+
+                    return Card(
+                      color: isUsed
+                          ? Colors.grey.shade100
+                          : Colors.blue.shade50,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: isUsed ? Colors.grey : Colors.blue,
+                          child: const Icon(
+                            Icons.arrow_downward,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                        title: Text(
+                          '+ ${tx['amount_in']} đ',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.green,
+                            fontSize: 16,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'ND: ${tx['transaction_content']}\nLúc: $timeFormatted',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        isThreeLine: true,
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isUsed
+                                ? Colors.grey.shade300
+                                : Colors.green.shade100,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            isUsed ? 'Đã chốt đơn' : 'Tiền mới vào',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: isUsed
+                                  ? Colors.black54
+                                  : Colors.green.shade800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Đóng'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Filter fruits by Vietnamese name (accent-insensitive)
@@ -1435,6 +1575,15 @@ class _FruitListScreenState extends State<FruitListScreen> {
                   ),
                 ),
             ],
+          ),
+          IconButton(
+            icon: const Icon(
+              Icons.account_balance,
+              color: Colors.white,
+              size: 25,
+            ),
+            tooltip: 'Kiểm tra tiền vào ngân hàng thật',
+            onPressed: _openBankTransactionsDialog,
           ),
           IconButton(
             icon: const Icon(Icons.settings, color: Colors.white, size: 26),
