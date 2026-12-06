@@ -57,6 +57,24 @@ class _FruitListScreenState extends State<FruitListScreen> {
   // Shopping cart dictionary to store fruit id and its selected quantity
   final Map<int, double> _cart = {};
 
+  // Search query state and controller for instant filtering
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+
+  // Helper function to remove Vietnamese diacritics so "xoai" matches "Xoài"
+  String _removeVietnameseAccents(String str) {
+    const withDia =
+        'àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ';
+    const withoutDia =
+        'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyydAAAAAAAAAAAAAAAAAEEEEEEEEEEEIIIIIOOOOOOOOOOOOOOOOOUUUUUUUUUUUYYYYYD';
+
+    String result = str;
+    for (int i = 0; i < withDia.length; i++) {
+      result = result.replaceAll(withDia[i], withoutDia[i]);
+    }
+    return result.toLowerCase();
+  }
+
   // Initialize the Text-to-Speech engine
   final FlutterTts _flutterTts = FlutterTts();
 
@@ -1171,6 +1189,17 @@ class _FruitListScreenState extends State<FruitListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Filter fruits by Vietnamese name (accent-insensitive)
+    final List<dynamic> filteredFruits = _fruits.where((fruit) {
+      if (_searchQuery.trim().isEmpty) return true;
+      final String normalizedName = _removeVietnameseAccents(
+        fruit['name'].toString(),
+      );
+      final String normalizedQuery = _removeVietnameseAccents(
+        _searchQuery.trim(),
+      );
+      return normalizedName.contains(normalizedQuery);
+    }).toList();
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.green,
@@ -1217,256 +1246,368 @@ class _FruitListScreenState extends State<FruitListScreen> {
                         'Kho hàng đang trống. Hãy thêm trái cây trên Web Admin!',
                       ),
                     )
-                  : ListView.builder(
-                      itemCount: _fruits.length,
-                      itemBuilder: (context, index) {
-                        final fruit = _fruits[index];
-                        final int id = fruit['id'];
-
-                        final double currentQty = _cart[id] ?? 0.0;
-                        final double stock = (fruit['stock'] as num).toDouble();
-                        // Use fruit's custom threshold if set, otherwise fallback to global setting
-                        final double effectiveThreshold =
-                            fruit['low_stock_threshold'] != null
-                            ? (fruit['low_stock_threshold'] as num).toDouble()
-                            : _lowStockThreshold;
-                        final bool isLowStock = stock < effectiveThreshold;
-
-                        return Card(
-                          elevation: 3,
-                          margin: const EdgeInsets.symmetric(vertical: 8),
-                          color: isLowStock ? Colors.red.shade50 : Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(
-                              color: isLowStock
-                                  ? Colors.red
-                                  : Colors.grey.shade300,
-                              width: isLowStock ? 2.0 : 1.0,
+                  : Column(
+                      children: [
+                        // Instant Search Bar
+                        TextField(
+                          controller: _searchController,
+                          style: const TextStyle(fontSize: 16),
+                          decoration: InputDecoration(
+                            hintText:
+                                'Tìm nhanh tên trái cây (VD: xoai, cam)...',
+                            prefixIcon: const Icon(
+                              Icons.search,
+                              color: Colors.green,
+                              size: 26,
+                            ),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(
+                                      Icons.clear,
+                                      color: Colors.grey,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _searchController.clear();
+                                        _searchQuery = '';
+                                      });
+                                    },
+                                  )
+                                : null,
+                            filled: true,
+                            fillColor: Colors.white,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 12,
+                              horizontal: 16,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(
+                                color: Colors.green.shade300,
+                              ),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(
+                                color: Colors.green.shade300,
+                              ),
                             ),
                           ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(12.0),
-                            child: Column(
-                              children: [
-                                if (isLowStock) ...[
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
+                          onChanged: (value) {
+                            setState(() {
+                              _searchQuery = value;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        Expanded(
+                          child: filteredFruits.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'Không tìm thấy loại trái cây nào khớp từ khóa!',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      color: Colors.grey,
                                     ),
-                                    margin: const EdgeInsets.only(bottom: 8),
-                                    decoration: BoxDecoration(
-                                      color: Colors.red.shade100,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        const Row(
-                                          children: [
-                                            Icon(
-                                              Icons.warning_amber_rounded,
-                                              color: Colors.red,
-                                              size: 20,
-                                            ),
-                                            SizedBox(width: 4),
-                                            Text(
-                                              'Sắp hết hàng!',
-                                              style: TextStyle(
-                                                color: Colors.red,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ],
+                                  ),
+                                )
+                              : ListView.builder(
+                                  itemCount: filteredFruits.length,
+                                  itemBuilder: (context, index) {
+                                    final fruit = filteredFruits[index];
+                                    final int id = fruit['id'];
+
+                                    final double currentQty = _cart[id] ?? 0.0;
+                                    final double stock = (fruit['stock'] as num)
+                                        .toDouble();
+                                    // Use fruit's custom threshold if set, otherwise fallback to global setting
+                                    final double effectiveThreshold =
+                                        fruit['low_stock_threshold'] != null
+                                        ? (fruit['low_stock_threshold'] as num)
+                                              .toDouble()
+                                        : _lowStockThreshold;
+                                    final bool isLowStock =
+                                        stock < effectiveThreshold;
+
+                                    return Card(
+                                      elevation: 3,
+                                      margin: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                      ),
+                                      color: isLowStock
+                                          ? Colors.red.shade50
+                                          : Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        side: BorderSide(
+                                          color: isLowStock
+                                              ? Colors.red
+                                              : Colors.grey.shade300,
+                                          width: isLowStock ? 2.0 : 1.0,
                                         ),
-                                        Row(
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(12.0),
+                                        child: Column(
                                           children: [
-                                            ElevatedButton.icon(
-                                              onPressed: () =>
-                                                  _openCustomRestockDialog(
-                                                    fruit,
-                                                  ),
-                                              icon: const Icon(
-                                                Icons.add_box,
-                                                color: Colors.white,
-                                                size: 18,
+                                            if (isLowStock) ...[
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 6,
+                                                    ),
+                                                margin: const EdgeInsets.only(
+                                                  bottom: 8,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.red.shade100,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                child: Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment
+                                                          .spaceBetween,
+                                                  children: [
+                                                    const Row(
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .warning_amber_rounded,
+                                                          color: Colors.red,
+                                                          size: 20,
+                                                        ),
+                                                        SizedBox(width: 4),
+                                                        Text(
+                                                          'Sắp hết hàng!',
+                                                          style: TextStyle(
+                                                            color: Colors.red,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                    Row(
+                                                      children: [
+                                                        ElevatedButton.icon(
+                                                          onPressed: () =>
+                                                              _openCustomRestockDialog(
+                                                                fruit,
+                                                              ),
+                                                          icon: const Icon(
+                                                            Icons.add_box,
+                                                            color: Colors.white,
+                                                            size: 18,
+                                                          ),
+                                                          label: const Text(
+                                                            'Nhập thêm',
+                                                            style: TextStyle(
+                                                              color:
+                                                                  Colors.white,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .bold,
+                                                            ),
+                                                          ),
+                                                          style: ElevatedButton.styleFrom(
+                                                            backgroundColor:
+                                                                Colors.green,
+                                                            padding:
+                                                                const EdgeInsets.symmetric(
+                                                                  horizontal:
+                                                                      12,
+                                                                  vertical: 6,
+                                                                ),
+                                                            minimumSize:
+                                                                Size.zero,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ],
+                                                ),
                                               ),
-                                              label: const Text(
-                                                'Nhập thêm',
-                                                style: TextStyle(
-                                                  color: Colors.white,
+                                            ],
+                                            ListTile(
+                                              contentPadding: EdgeInsets.zero,
+                                              title: Text(
+                                                fruit['name'],
+                                                style: const TextStyle(
+                                                  fontSize: 18,
                                                   fontWeight: FontWeight.bold,
                                                 ),
                                               ),
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor: Colors.green,
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 6,
-                                                    ),
-                                                minimumSize: Size.zero,
+                                              subtitle: Text(
+                                                'Giá: ${fruit['price']} đ/kg',
+                                                style: const TextStyle(
+                                                  fontSize: 15,
+                                                  color: Colors.red,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
                                               ),
+                                              trailing: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    'Kho: ${fruit['stock']} kg',
+                                                    style: const TextStyle(
+                                                      fontSize: 14,
+                                                      color: Colors.grey,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  // Edit icon button to open the edit dialog
+                                                  IconButton(
+                                                    icon: const Icon(
+                                                      Icons.edit,
+                                                      color: Colors.orange,
+                                                      size: 22,
+                                                    ),
+                                                    tooltip:
+                                                        'Sửa giá hoặc số ký',
+                                                    onPressed: () =>
+                                                        _openEditFruitDialog(
+                                                          fruit,
+                                                        ),
+                                                  ),
+                                                  // Delete icon button
+                                                  IconButton(
+                                                    icon: const Icon(
+                                                      Icons.delete,
+                                                      color: Colors.red,
+                                                      size: 22,
+                                                    ),
+                                                    tooltip: 'Xóa trái cây này',
+                                                    onPressed: () =>
+                                                        _confirmDeleteFruit(
+                                                          id,
+                                                          fruit['name'],
+                                                        ),
+                                                  ),
+                                                  IconButton(
+                                                    icon: Icon(
+                                                      Icons
+                                                          .notifications_active,
+                                                      color:
+                                                          fruit['low_stock_threshold'] !=
+                                                              null
+                                                          ? Colors.deepOrange
+                                                          : Colors.grey,
+                                                      size: 22,
+                                                    ),
+                                                    tooltip: 'Đặt mức cảnh báo riêng cho quả này',
+                                                    onPressed: () =>
+                                                        _openSingleFruitThresholdDialog(
+                                                          fruit,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const Divider(),
+                                            // Interactive quantity selector row
+                                            Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment
+                                                      .spaceBetween,
+                                              children: [
+                                                const Text(
+                                                  'Số lượng mua:',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                                Row(
+                                                  children: [
+                                                    // Minus button: decrease quantity by 0.1 kg
+                                                    IconButton(
+                                                      icon: const Icon(
+                                                        Icons
+                                                            .remove_circle_outline,
+                                                        color: Colors.red,
+                                                      ),
+                                                      onPressed: currentQty > 0
+                                                          ? () => setState(() {
+                                                              // Round to 1 decimal place to avoid floating-point errors
+                                                              double
+                                                              updatedQty =
+                                                                  double.parse(
+                                                                    (currentQty -
+                                                                            0.1)
+                                                                        .toStringAsFixed(
+                                                                          1,
+                                                                        ),
+                                                                  );
+                                                              if (updatedQty <=
+                                                                  0.0) {
+                                                                _cart.remove(
+                                                                  id,
+                                                                );
+                                                              } else {
+                                                                _cart[id] =
+                                                                    updatedQty;
+                                                              }
+                                                            })
+                                                          : null,
+                                                    ),
+
+                                                    // Display quantity rounded to 1 decimal place
+                                                    Text(
+                                                      '${currentQty.toStringAsFixed(1)} kg',
+                                                      style: const TextStyle(
+                                                        fontSize: 16,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                      ),
+                                                    ),
+
+                                                    // Plus button: increase quantity by 0.1 kg
+                                                    IconButton(
+                                                      icon: const Icon(
+                                                        Icons
+                                                            .add_circle_outline,
+                                                        color: Colors.green,
+                                                      ),
+                                                      onPressed:
+                                                          currentQty <
+                                                              (fruit['stock']
+                                                                      as num)
+                                                                  .toDouble()
+                                                          ? () => setState(() {
+                                                              double
+                                                              updatedQty =
+                                                                  double.parse(
+                                                                    (currentQty +
+                                                                            0.1)
+                                                                        .toStringAsFixed(
+                                                                          1,
+                                                                        ),
+                                                                  );
+                                                              // Ensure updated quantity does not exceed stock
+                                                              if (updatedQty <=
+                                                                  (fruit['stock']
+                                                                          as num)
+                                                                      .toDouble()) {
+                                                                _cart[id] =
+                                                                    updatedQty;
+                                                              }
+                                                            })
+                                                          : null,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
                                             ),
                                           ],
                                         ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                                ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(
-                                    fruit['name'],
-                                    style: const TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    'Giá: ${fruit['price']} đ/kg',
-                                    style: const TextStyle(
-                                      fontSize: 15,
-                                      color: Colors.red,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Kho: ${fruit['stock']} kg',
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          color: Colors.grey,
-                                        ),
                                       ),
-                                      const SizedBox(width: 4),
-                                      // Edit icon button to open the edit dialog
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.edit,
-                                          color: Colors.orange,
-                                          size: 22,
-                                        ),
-                                        tooltip: 'Sửa giá hoặc số ký',
-                                        onPressed: () =>
-                                            _openEditFruitDialog(fruit),
-                                      ),
-                                      // Delete icon button
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.delete,
-                                          color: Colors.red,
-                                          size: 22,
-                                        ),
-                                        tooltip: 'Xóa trái cây này',
-                                        onPressed: () => _confirmDeleteFruit(
-                                          id,
-                                          fruit['name'],
-                                        ),
-                                      ),
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.notifications_active,
-                                          color:
-                                              fruit['low_stock_threshold'] !=
-                                                  null
-                                              ? Colors.deepOrange
-                                              : Colors.grey,
-                                          size: 22,
-                                        ),
-                                        tooltip: 'Đặt mức cảnh báo riêng cho quả này',
-                                        onPressed: () =>
-                                            _openSingleFruitThresholdDialog(
-                                              fruit,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
+                                    );
+                                  },
                                 ),
-                                const Divider(),
-                                // Interactive quantity selector row
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    const Text(
-                                      'Số lượng mua:',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        // Minus button: decrease quantity by 0.1 kg
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.remove_circle_outline,
-                                            color: Colors.red,
-                                          ),
-                                          onPressed: currentQty > 0
-                                              ? () => setState(() {
-                                                  // Round to 1 decimal place to avoid floating-point errors
-                                                  double updatedQty =
-                                                      double.parse(
-                                                        (currentQty - 0.1)
-                                                            .toStringAsFixed(1),
-                                                      );
-                                                  if (updatedQty <= 0.0) {
-                                                    _cart.remove(id);
-                                                  } else {
-                                                    _cart[id] = updatedQty;
-                                                  }
-                                                })
-                                              : null,
-                                        ),
-
-                                        // Display quantity rounded to 1 decimal place
-                                        Text(
-                                          '${currentQty.toStringAsFixed(1)} kg',
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-
-                                        // Plus button: increase quantity by 0.1 kg
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.add_circle_outline,
-                                            color: Colors.green,
-                                          ),
-                                          onPressed:
-                                              currentQty <
-                                                  (fruit['stock'] as num)
-                                                      .toDouble()
-                                              ? () => setState(() {
-                                                  double updatedQty =
-                                                      double.parse(
-                                                        (currentQty + 0.1)
-                                                            .toStringAsFixed(1),
-                                                      );
-                                                  // Ensure updated quantity does not exceed stock
-                                                  if (updatedQty <=
-                                                      (fruit['stock'] as num)
-                                                          .toDouble()) {
-                                                    _cart[id] = updatedQty;
-                                                  }
-                                                })
-                                              : null,
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
+                        ),
+                      ],
                     ),
             ),
       bottomNavigationBar: _cart.isEmpty
