@@ -18,6 +18,9 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
   int _totalCash = 0;
   int _totalTransfer = 0;
 
+  int _totalExpense = 0;
+  List<dynamic> _expenses = [];
+
   // List of orders created today
   List<dynamic> _orders = [];
   bool _isLoading = true;
@@ -25,7 +28,7 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
   // Store the currently selected date (defaults to today)
   DateTime _selectedDate = DateTime.now();
 
-  // Fetch orders and revenue summary filtered by the selected date
+  // Fetch orders, expenses, and net profit summary filtered by the selected date
   Future<void> _fetchTodayReport() async {
     setState(() {
       _isLoading = true;
@@ -35,33 +38,47 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
         '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
 
     final String computerIp = dotenv.env['COMPUTER_IP'] ?? '';
-    final String apiUrl = 'https://$computerIp/api/orders?date=$formattedDate';
+    final String ordersUrl =
+        'https://$computerIp/api/orders?date=$formattedDate';
+    final String expensesUrl =
+        'https://$computerIp/api/expenses?date=$formattedDate';
 
     try {
-      final response = await http.get(Uri.parse(apiUrl));
+      final ordersResponse = await http.get(Uri.parse(ordersUrl));
+      final expensesResponse = await http.get(Uri.parse(expensesUrl));
 
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> responseData = json.decode(response.body);
+      if (ordersResponse.statusCode == 200 &&
+          expensesResponse.statusCode == 200) {
+        final Map<String, dynamic> ordersData = json.decode(
+          ordersResponse.body,
+        );
+        final Map<String, dynamic> expensesData = json.decode(
+          expensesResponse.body,
+        );
 
-        if (responseData['success'] == true) {
+        if (ordersData['success'] == true && expensesData['success'] == true) {
           setState(() {
-            _totalRevenue = responseData['summary']['total_revenue'];
-            _totalCash = responseData['summary']['total_cash'];
-            _totalTransfer = responseData['summary']['total_transfer'];
-            _orders = responseData['data'];
+            _totalRevenue = ordersData['summary']['total_revenue'];
+            _totalCash = ordersData['summary']['total_cash'];
+            _totalTransfer = ordersData['summary']['total_transfer'];
+            _orders = ordersData['data'];
+
+            _totalExpense = expensesData['total_expense'];
+            _expenses = expensesData['data'];
             _isLoading = false;
           });
         }
       } else {
-        throw Exception('Failed to load revenue report');
+        throw Exception('Failed to load report data');
       }
     } catch (error) {
       setState(() {
         _isLoading = false;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Lỗi tải báo cáo doanh thu: $error')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Lỗi tải báo cáo: $error')));
+      }
     }
   }
 
@@ -81,6 +98,92 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
       // Fetch report immediately for the newly picked date
       await _fetchTodayReport();
     }
+  }
+
+  // Open dialog for vendor to log daily purchase costs / expenses
+  void _openAddExpenseDialog() {
+    final TextEditingController amountController = TextEditingController();
+    final TextEditingController noteController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(
+          'Ghi Tiền Vốn Nhập Hàng',
+          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: amountController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Số tiền đã chi (đ)',
+                hintText: 'VD: 300000',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: noteController,
+              decoration: const InputDecoration(
+                labelText: 'Ghi chú khoản chi',
+                hintText: 'VD: Nhập 10kg Xoài, Tiền đá...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+            onPressed: () async {
+              final int? amount = int.tryParse(amountController.text.trim());
+              final String note = noteController.text.trim();
+              if (amount == null || amount <= 0 || note.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Vui lòng nhập đủ số tiền và nội dung!'),
+                  ),
+                );
+                return;
+              }
+
+              Navigator.pop(context);
+              final String domain = dotenv.env['COMPUTER_IP'] ?? '';
+              await http.post(
+                Uri.parse('https://$domain/api/expenses'),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Accept': 'application/json',
+                },
+                body: json.encode({'amount': amount, 'note': note}),
+              );
+              await _fetchTodayReport();
+            },
+            child: const Text(
+              'Lưu Khoản Chi',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Delete an expense entry if entered by mistake
+  Future<void> _deleteExpense(int id) async {
+    final String domain = dotenv.env['COMPUTER_IP'] ?? '';
+    await http.delete(Uri.parse('https://$domain/api/expenses/$id'));
+    await _fetchTodayReport();
   }
 
   @override
@@ -103,7 +206,7 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : Padding(
+          : SingleChildScrollView(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -160,8 +263,7 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
                       ],
                     ),
                   ),
-
-                  // Summary Card showing Total, Cash, and Bank Transfer
+                  // Summary Card showing Total Revenue, Cash, Transfer, Expense, and Net Profit
                   Card(
                     color: Colors.green.shade50,
                     elevation: 3,
@@ -176,56 +278,100 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
                           const Text(
                             'TỔNG DOANH THU NGÀY',
                             style: TextStyle(
-                              fontSize: 16,
+                              fontSize: 15,
                               fontWeight: FontWeight.bold,
                               color: Colors.green,
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 4),
                           Text(
                             '$_totalRevenue đ',
                             style: const TextStyle(
-                              fontSize: 30,
+                              fontSize: 28,
                               fontWeight: FontWeight.bold,
                               color: Colors.red,
                             ),
                           ),
-                          const Divider(height: 24),
+                          const Divider(height: 20),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceAround,
                             children: [
-                              // Cash column / Cột tiền mặt
                               Column(
                                 children: [
                                   const Text(
-                                    'Tiền mặt trong túi',
+                                    'Tiền mặt',
                                     style: TextStyle(color: Colors.grey),
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
                                     '$_totalCash đ',
                                     style: const TextStyle(
-                                      fontSize: 18,
+                                      fontSize: 16,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.black87,
                                     ),
                                   ),
                                 ],
                               ),
-                              // Bank Transfer column
                               Column(
                                 children: [
                                   const Text(
-                                    'Tiền chuyển khoản',
+                                    'Chuyển khoản',
                                     style: TextStyle(color: Colors.grey),
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
                                     '$_totalTransfer đ',
                                     style: const TextStyle(
-                                      fontSize: 18,
+                                      fontSize: 16,
                                       fontWeight: FontWeight.bold,
                                       color: Colors.blue,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 20),
+                          // Expense & Net Profit Row
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                            children: [
+                              Column(
+                                children: [
+                                  const Text(
+                                    'Tiền vốn chi ra',
+                                    style: TextStyle(color: Colors.grey),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '- $_totalExpense đ',
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.orange,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Column(
+                                children: [
+                                  const Text(
+                                    'Lợi nhuận thực tế',
+                                    style: TextStyle(
+                                      color: Colors.black87,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${_totalRevenue - _totalExpense} đ',
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color:
+                                          (_totalRevenue - _totalExpense) >= 0
+                                          ? Colors.green.shade800
+                                          : Colors.red,
                                     ),
                                   ),
                                 ],
@@ -236,61 +382,142 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Chi tiết các đơn đã bán:',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  const SizedBox(height: 16),
+
+                  // Button to record daily purchase cost / expense
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _openAddExpenseDialog,
+                      icon: const Icon(Icons.add_card, color: Colors.white),
+                      label: const Text(
+                        '+ Ghi Tiền Vốn / Chi Phí Nhập Hàng',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange.shade700,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(height: 10),
+                  // List of Expenses if any exist for the selected date
+                  if (_expenses.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Các khoản chi phí trong ngày:',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.orange,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _expenses.length,
+                      itemBuilder: (context, index) {
+                        final exp = _expenses[index];
+                        return Card(
+                          color: Colors.orange.shade50,
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                          child: ListTile(
+                            leading: const Icon(
+                              Icons.money_off,
+                              color: Colors.orange,
+                            ),
+                            title: Text(
+                              exp['note'],
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '- ${exp['amount']} đ',
+                                  style: const TextStyle(
+                                    color: Colors.red,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Colors.grey,
+                                  ),
+                                  onPressed: () => _deleteExpense(exp['id']),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+
+                  const SizedBox(height: 20),
+
                   // List of today's orders
-                  Expanded(
-                    child: _orders.isEmpty
-                        ? const Center(
+                  _orders.isEmpty
+                      ? const Center(
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(vertical: 20),
                             child: Text(
                               'Không có đơn hàng nào được ghi nhận trong ngày này.',
                             ),
-                          )
-                        : ListView.builder(
-                            itemCount: _orders.length,
-                            itemBuilder: (context, index) {
-                              final order = _orders[index];
-                              return Card(
-                                margin: const EdgeInsets.symmetric(vertical: 6),
-                                child: ListTile(
-                                  leading: CircleAvatar(
-                                    backgroundColor: Colors.green,
-                                    child: Text(
-                                      '#${order['id']}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                  title: Text(
-                                    order['items_summary'] ??
-                                        'Đơn hàng trái cây',
+                          ),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: _orders.length,
+                          itemBuilder: (context, index) {
+                            final order = _orders[index];
+                            return Card(
+                              margin: const EdgeInsets.symmetric(vertical: 6),
+                              child: ListTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: Colors.green,
+                                  child: Text(
+                                    '#${order['id']}',
                                     style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    'Tiền mặt: ${order['cash_amount']}đ | CK: ${order['transfer_amount']}đ',
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                  trailing: Text(
-                                    '${order['total_amount']} đ',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.red,
-                                      fontSize: 15,
+                                      color: Colors.white,
+                                      fontSize: 12,
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                  ),
+                                title: Text(
+                                  order['items_summary'] ?? 'Đơn hàng trái cây',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Tiền mặt: ${order['cash_amount']}đ | CK: ${order['transfer_amount']}đ',
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                                trailing: Text(
+                                  '${order['total_amount']} đ',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.red,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                 ],
               ),
             ),
