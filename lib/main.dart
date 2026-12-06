@@ -101,6 +101,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
   Future<void> _sendLowStockNotification(
     String fruitName,
     double currentStock,
+    double threshold,
   ) async {
     const AndroidNotificationDetails androidDetails =
         AndroidNotificationDetails(
@@ -118,54 +119,9 @@ class _FruitListScreenState extends State<FruitListScreen> {
       id: fruitName.hashCode,
       title: '⚠️ Sắp hết hàng: $fruitName',
       body:
-          'Trong kho chỉ còn ${currentStock.toStringAsFixed(1)} kg (Dưới mức ${_lowStockThreshold.toStringAsFixed(1)} kg). Cần nhập thêm!',
+          'Trong kho chỉ còn ${currentStock.toStringAsFixed(1)} kg (Dưới mức ${threshold.toStringAsFixed(1)} kg). Cần nhập thêm!',
       notificationDetails: platformDetails,
     );
-  }
-
-  // One-tap restock function (+5kg or +10kg)
-  Future<void> _quickRestock(Map<String, dynamic> fruit, double addedKg) async {
-    final double currentStock = (fruit['stock'] as num).toDouble();
-    final double newStock = double.parse(
-      (currentStock + addedKg).toStringAsFixed(1),
-    );
-
-    final String apiUrl = 'https://$computerIp/api/products/${fruit['id']}';
-
-    try {
-      final response = await http.put(
-        Uri.parse(apiUrl),
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: json.encode({
-          'name': fruit['name'],
-          'price': fruit['price'],
-          'stock': newStock,
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Đã nhập thêm ${addedKg.toInt()} kg ${fruit['name']} (Tổng kho: $newStock kg)',
-              ),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-        await _fetchFruitsFromBackend();
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Lỗi nhập hàng nhanh: $error')));
-      }
-    }
   }
 
   // Dialog for setting custom low-stock warning threshold
@@ -228,6 +184,148 @@ class _FruitListScreenState extends State<FruitListScreen> {
           ],
         );
       },
+    );
+  }
+
+  // Dialog to set custom low-stock threshold for a specific fruit
+  void _openSingleFruitThresholdDialog(Map<String, dynamic> fruit) {
+    final currentCustom = fruit['low_stock_threshold'];
+    final TextEditingController controller = TextEditingController(
+      text: currentCustom != null ? currentCustom.toString() : '',
+    );
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          'Cảnh Báo Riêng: ${fruit['name']}',
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
+            color: Colors.deepOrange,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Để trống nếu muốn áp dụng mức chung ở nút Bánh răng ($_lowStockThreshold kg):',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Mức cảnh báo riêng (kg)',
+                hintText: 'VD: 5.0',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.deepOrange),
+            onPressed: () async {
+              final String text = controller.text.trim();
+              final double? newCustom = text.isEmpty
+                  ? null
+                  : double.tryParse(text);
+              Navigator.pop(context);
+              await _updateFruitInBackend(
+                fruit['id'],
+                fruit['name'],
+                fruit['price'],
+                (fruit['stock'] as num).toDouble(),
+                newCustom,
+              );
+            },
+            child: const Text(
+              'Lưu Mức Riêng',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Dialog to input exact restock kg amount when "Nhập thêm" button is tapped
+  void _openCustomRestockDialog(Map<String, dynamic> fruit) {
+    final TextEditingController restockController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          'Nhập Thêm: ${fruit['name']}',
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
+            color: Colors.green,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Tồn kho hiện tại: ${fruit['stock']} kg'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: restockController,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Số kg mới lấy về',
+                hintText: 'VD: 12.5',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+            onPressed: () async {
+              final double? addedKg = double.tryParse(
+                restockController.text.trim(),
+              );
+              if (addedKg == null || addedKg <= 0) return;
+
+              final double currentStock = (fruit['stock'] as num).toDouble();
+              final double newStock = double.parse(
+                (currentStock + addedKg).toStringAsFixed(1),
+              );
+              final double? customThreshold =
+                  fruit['low_stock_threshold'] != null
+                  ? (fruit['low_stock_threshold'] as num).toDouble()
+                  : null;
+
+              Navigator.pop(context);
+              await _updateFruitInBackend(
+                fruit['id'],
+                fruit['name'],
+                fruit['price'],
+                newStock,
+                customThreshold,
+              );
+            },
+            child: const Text(
+              'Cộng Vào Kho',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -311,6 +409,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
     String name,
     int price,
     double stock,
+    double? threshold,
   ) async {
     final String apiUrl = 'https://$computerIp/api/products';
 
@@ -322,7 +421,12 @@ class _FruitListScreenState extends State<FruitListScreen> {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
-        body: json.encode({'name': name, 'price': price, 'stock': stock}),
+        body: json.encode({
+          'name': name,
+          'price': price,
+          'stock': stock,
+          'low_stock_threshold': threshold,
+        }),
       );
 
       if (response.statusCode == 201) {
@@ -347,6 +451,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
     String name,
     int price,
     double stock,
+    double? threshold,
   ) async {
     final String apiUrl = 'https://$computerIp/api/products/$id';
 
@@ -358,7 +463,12 @@ class _FruitListScreenState extends State<FruitListScreen> {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
-        body: json.encode({'name': name, 'price': price, 'stock': stock}),
+        body: json.encode({
+          'name': name,
+          'price': price,
+          'stock': stock,
+          'low_stock_threshold': threshold,
+        }),
       );
 
       if (response.statusCode == 200) {
@@ -461,7 +571,15 @@ class _FruitListScreenState extends State<FruitListScreen> {
 
                 // Close the dialog and call the update API
                 Navigator.of(context).pop();
-                await _updateFruitInBackend(fruit['id'], name, price, stock);
+                await _updateFruitInBackend(
+                  fruit['id'],
+                  name,
+                  price,
+                  stock,
+                  fruit['low_stock_threshold'] != null
+                      ? (fruit['low_stock_threshold'] as num).toDouble()
+                      : null,
+                );
               },
               child: const Text(
                 'Lưu Thay Đổi',
@@ -515,6 +633,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
     final TextEditingController nameController = TextEditingController();
     final TextEditingController priceController = TextEditingController();
     final TextEditingController stockController = TextEditingController();
+    final TextEditingController thresholdController = TextEditingController();
 
     showDialog(
       context: context,
@@ -556,6 +675,19 @@ class _FruitListScreenState extends State<FruitListScreen> {
                     border: OutlineInputBorder(),
                   ),
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: thresholdController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Mức cảnh báo riêng (kg) - Tùy chọn',
+                    hintText:
+                        'Bỏ trống sẽ dùng mức chung (${_lowStockThreshold} kg)',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
               ],
             ),
           ),
@@ -572,6 +704,9 @@ class _FruitListScreenState extends State<FruitListScreen> {
                 final double? stock = double.tryParse(
                   stockController.text.trim(),
                 );
+                final double? customThreshold = double.tryParse(
+                  thresholdController.text.trim(),
+                );
 
                 // Basic input validation
                 if (name.isEmpty || price == null || stock == null) {
@@ -585,7 +720,12 @@ class _FruitListScreenState extends State<FruitListScreen> {
 
                 // Close the dialog and call the API
                 Navigator.of(context).pop();
-                await _addNewFruitToBackend(name, price, stock);
+                await _addNewFruitToBackend(
+                  name,
+                  price,
+                  stock,
+                  customThreshold,
+                );
               },
               child: const Text(
                 'Lưu Vào Kho',
@@ -641,12 +781,25 @@ class _FruitListScreenState extends State<FruitListScreen> {
           await http.put(
             Uri.parse(updateProductUrl),
             headers: {'Content-Type': 'application/json'},
-            body: json.encode({'stock': newStock}),
+            body: json.encode({
+              'name': fruit['name'],
+              'price': fruit['price'],
+              'stock': newStock,
+              'low_stock_threshold': fruit['low_stock_threshold'],
+            }),
           );
 
+          // Determine effective threshold (custom fruit threshold or global setting)
+          final double effectiveThreshold = fruit['low_stock_threshold'] != null
+              ? (fruit['low_stock_threshold'] as num).toDouble()
+              : _lowStockThreshold;
           // Send local push notification if stock drops below threshold
-          if (newStock < _lowStockThreshold) {
-            await _sendLowStockNotification(fruit['name'], newStock);
+          if (newStock < effectiveThreshold) {
+            await _sendLowStockNotification(
+              fruit['name'],
+              newStock,
+              effectiveThreshold,
+            );
           }
         }
       }
@@ -1072,7 +1225,12 @@ class _FruitListScreenState extends State<FruitListScreen> {
 
                         final double currentQty = _cart[id] ?? 0.0;
                         final double stock = (fruit['stock'] as num).toDouble();
-                        final bool isLowStock = stock < _lowStockThreshold;
+                        // Use fruit's custom threshold if set, otherwise fallback to global setting
+                        final double effectiveThreshold =
+                            fruit['low_stock_threshold'] != null
+                            ? (fruit['low_stock_threshold'] as num).toDouble()
+                            : _lowStockThreshold;
+                        final bool isLowStock = stock < effectiveThreshold;
 
                         return Card(
                           elevation: 3,
@@ -1125,47 +1283,31 @@ class _FruitListScreenState extends State<FruitListScreen> {
                                         ),
                                         Row(
                                           children: [
-                                            ElevatedButton(
+                                            ElevatedButton.icon(
                                               onPressed: () =>
-                                                  _quickRestock(fruit, 5.0),
+                                                  _openCustomRestockDialog(
+                                                    fruit,
+                                                  ),
+                                              icon: const Icon(
+                                                Icons.add_box,
+                                                color: Colors.white,
+                                                size: 18,
+                                              ),
+                                              label: const Text(
+                                                'Nhập thêm',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
                                               style: ElevatedButton.styleFrom(
                                                 backgroundColor: Colors.green,
                                                 padding:
                                                     const EdgeInsets.symmetric(
-                                                      horizontal: 10,
-                                                      vertical: 4,
+                                                      horizontal: 12,
+                                                      vertical: 6,
                                                     ),
                                                 minimumSize: Size.zero,
-                                              ),
-                                              child: const Text(
-                                                '+5kg',
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            ElevatedButton(
-                                              onPressed: () =>
-                                                  _quickRestock(fruit, 10.0),
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor: Colors.teal,
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 10,
-                                                      vertical: 4,
-                                                    ),
-                                                minimumSize: Size.zero,
-                                              ),
-                                              child: const Text(
-                                                '+10kg',
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
                                               ),
                                             ),
                                           ],
@@ -1225,6 +1367,22 @@ class _FruitListScreenState extends State<FruitListScreen> {
                                           id,
                                           fruit['name'],
                                         ),
+                                      ),
+                                      IconButton(
+                                        icon: Icon(
+                                          Icons.notifications_active,
+                                          color:
+                                              fruit['low_stock_threshold'] !=
+                                                  null
+                                              ? Colors.deepOrange
+                                              : Colors.grey,
+                                          size: 22,
+                                        ),
+                                        tooltip: 'Đặt mức cảnh báo riêng cho quả này',
+                                        onPressed: () =>
+                                            _openSingleFruitThresholdDialog(
+                                              fruit,
+                                            ),
                                       ),
                                     ],
                                   ),
