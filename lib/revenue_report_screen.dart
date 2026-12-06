@@ -18,6 +18,10 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
   int _totalCash = 0;
   int _totalTransfer = 0;
 
+  int _allTimeRevenue = 0;
+  int _allTimeExpense = 0;
+  int _netBalance = 0;
+
   int _totalExpense = 0;
   List<dynamic> _expenses = [];
 
@@ -42,19 +46,24 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
         'https://$computerIp/api/orders?date=$formattedDate';
     final String expensesUrl =
         'https://$computerIp/api/expenses?date=$formattedDate';
+    final String overallUrl = 'https://$computerIp/api/overall-summary';
 
     try {
       final ordersResponse = await http.get(Uri.parse(ordersUrl));
       final expensesResponse = await http.get(Uri.parse(expensesUrl));
+      final overallResponse = await http.get(Uri.parse(overallUrl));
 
       if (ordersResponse.statusCode == 200 &&
-          expensesResponse.statusCode == 200) {
+          expensesResponse.statusCode == 200 &&
+          overallResponse.statusCode == 200) {
         final Map<String, dynamic> ordersData = json.decode(
           ordersResponse.body,
         );
         final Map<String, dynamic> expensesData = json.decode(
           expensesResponse.body,
         );
+
+        final overallData = json.decode(overallResponse.body);
 
         if (ordersData['success'] == true && expensesData['success'] == true) {
           setState(() {
@@ -66,6 +75,10 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
             _totalExpense = expensesData['total_expense'];
             _expenses = expensesData['data'];
             _isLoading = false;
+
+            _allTimeRevenue = overallData['all_time_revenue'];
+            _allTimeExpense = overallData['all_time_expense'];
+            _netBalance = overallData['net_balance'];
           });
         }
       } else {
@@ -211,6 +224,61 @@ class _RevenueReportScreenState extends State<RevenueReportScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Cumulative Break-Even Tracking Card
+                  Card(
+                    color: _netBalance >= 0
+                        ? Colors.green.shade50
+                        : Colors.red.shade50,
+                    elevation: 2,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(
+                        color: _netBalance >= 0 ? Colors.green : Colors.red,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14.0),
+                      child: Column(
+                        children: [
+                          Text(
+                            _netBalance >= 0
+                                ? '🎉 ĐÃ HOÀN ĐỦ VỐN NHẬP HÀNG'
+                                : '⏳ TIẾN ĐỘ HOÀN VỐN TÍCH LŨY',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: _netBalance >= 0
+                                  ? Colors.green.shade800
+                                  : Colors.red.shade800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _netBalance >= 0
+                                ? 'Tiền lời tích lũy: +$_netBalance đ'
+                                : 'Còn thiếu: ${_netBalance.abs()} đ nữa mới hoàn vốn',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: _netBalance >= 0
+                                  ? Colors.green.shade700
+                                  : Colors.red,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Tổng vốn đã chi: $_allTimeExpense đ | Tổng thu: $_allTimeRevenue đ',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   // Date Picker Bar at the top of the report screen
                   Container(
                     padding: const EdgeInsets.symmetric(
