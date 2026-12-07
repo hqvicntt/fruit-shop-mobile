@@ -47,7 +47,8 @@ class FruitListScreen extends StatefulWidget {
   State<FruitListScreen> createState() => _FruitListScreenState();
 }
 
-class _FruitListScreenState extends State<FruitListScreen> {
+class _FruitListScreenState extends State<FruitListScreen>
+    with WidgetsBindingObserver {
   // Dynamic list to store fruits fetched from Laravel API
   List<dynamic> _fruits = [];
 
@@ -863,8 +864,15 @@ class _FruitListScreenState extends State<FruitListScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initSettingsAndNotifications();
     _fetchFruitsFromBackend();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   // Calculate the total price of all items currently in the cart
@@ -951,57 +959,68 @@ class _FruitListScreenState extends State<FruitListScreen> {
               orderCode,
             );
 
+            Future<void> verifyPaymentNow({
+              bool showNotYetMessage = false,
+            }) async {
+              if (isProcessingSuccess || transferAmount <= 0) return;
+
+              try {
+                final String checkUrl =
+                    'https://$computerIp/api/check-payment?code=$orderCode&amount=$transferAmount';
+                final response = await http.get(Uri.parse(checkUrl));
+
+                if (response.statusCode == 200) {
+                  final data = json.decode(response.body);
+                  if (data['paid'] == true && !isProcessingSuccess) {
+                    isProcessingSuccess = true;
+                    pollingTimer?.cancel();
+
+                    await _speakVietnamese(
+                      "Đã nhận chuyển khoản thành công $transferAmount đồng",
+                    );
+
+                    if (isResuming) {
+                      setState(() {
+                        _pendingOrders.removeWhere(
+                          (o) => o['orderCode'] == orderCode,
+                        );
+                      });
+                    }
+
+                    if (mounted && Navigator.of(this.context).canPop()) {
+                      Navigator.of(this.context).pop();
+                    }
+
+                    int actualCashRevenue = cashAmount > totalAmount
+                        ? totalAmount
+                        : cashAmount;
+                    await _processOrderAndDeductStock(
+                      totalAmount,
+                      actualCashRevenue,
+                      transferAmount,
+                      customCart: activeCart,
+                    );
+                  } else if (showNotYetMessage && mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Hệ thống chưa nhận được tiền, vui lòng đợi vài giây...',
+                        ),
+                      ),
+                    );
+                  }
+                }
+              } catch (e) {
+                // Ignore temporary network errors
+              }
+            }
+
             // Start polling timer if transferAmount > 0 and timer hasn't started
             if (transferAmount > 0 && pollingTimer == null) {
               pollingTimer = Timer.periodic(const Duration(seconds: 3), (
                 timer,
               ) async {
-                if (isProcessingSuccess) return;
-
-                try {
-                  final String checkUrl =
-                      'https://$computerIp/api/check-payment?code=$orderCode&amount=$transferAmount';
-                  final response = await http.get(Uri.parse(checkUrl));
-
-                  if (response.statusCode == 200) {
-                    final data = json.decode(response.body);
-                    if (data['paid'] == true && !isProcessingSuccess) {
-                      isProcessingSuccess = true;
-                      timer.cancel(); // Stop polling
-
-                      // Speak Vietnamese notification aloud
-                      await _speakVietnamese(
-                        "Đã nhận chuyển khoản thành công $transferAmount đồng",
-                      );
-
-                      if (isResuming) {
-                        setState(() {
-                          _pendingOrders.removeWhere(
-                            (o) => o['orderCode'] == orderCode,
-                          );
-                        });
-                      }
-
-                      // Close the bottom sheet automatically
-                      if (context.mounted) {
-                        Navigator.pop(context);
-                      }
-
-                      // Deduct stock and save order to MySQL
-                      int actualCashRevenue = cashAmount > totalAmount
-                          ? totalAmount
-                          : cashAmount;
-                      await _processOrderAndDeductStock(
-                        totalAmount,
-                        actualCashRevenue,
-                        transferAmount,
-                        customCart: activeCart,
-                      );
-                    }
-                  }
-                } catch (e) {
-                  // Ignore temporary network errors during polling
-                }
+                await verifyPaymentNow();
               });
             } else if (transferAmount == 0 && pollingTimer != null) {
               pollingTimer?.cancel();
@@ -1123,35 +1142,7 @@ class _FruitListScreenState extends State<FruitListScreen> {
                       // Manual trigger button to verify payment immediately when returning to the app
                       TextButton.icon(
                         onPressed: () async {
-                          final String checkUrl =
-                              'https://$computerIp/api/check-payment?code=$orderCode&amount=$transferAmount';
-                          final response = await http.get(Uri.parse(checkUrl));
-                          if (response.statusCode == 200) {
-                            final data = json.decode(response.body);
-                            if (data['paid'] == true) {
-                              pollingTimer?.cancel();
-                              await _speakVietnamese(
-                                "Đã nhận chuyển khoản thành công $transferAmount đồng",
-                              );
-                              if (context.mounted) Navigator.pop(context);
-                              int actualCashRevenue = cashAmount > totalAmount
-                                  ? totalAmount
-                                  : cashAmount;
-                              await _processOrderAndDeductStock(
-                                totalAmount,
-                                actualCashRevenue,
-                                transferAmount,
-                              );
-                            } else {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Hệ thống chưa nhận được tiền, vui lòng đợi vài giây...',
-                                  ),
-                                ),
-                              );
-                            }
-                          }
+                          await verifyPaymentNow(showNotYetMessage: true);
                         },
                         icon: const Icon(Icons.refresh, color: Colors.blue),
                         label: const Text(
